@@ -1,0 +1,14 @@
+{
+  "app.name": "Aurix",
+  "app.subtitle": "System audio equalizer",
+  "nav.home": "Home",
+  "nav.outputs": "Outputs",
+  "nav.equalizer": "Equalizer",
+  "nav.settings": "Settings",
+  "bypass.active": "EQ active",
+  "bypass.bypassed": "EQ bypassed",
+  "skeleton.ready": "Tauri 2 + Svelte 5 + eq-core skeleton is ready.",
+  "skeleton.engineStatus": "Engine status",
+  "skeleton.connected": "Connected",
+  "skeleton.browserPreview": "Browser preview (outside Tauri)"
+}

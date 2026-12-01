@@ -1,0 +1,45 @@
+/* Variables de thème Aurix (Section 15.1 & 15.4) */
+
+:root,
+[data-theme="dark"] {
+  --bg-app: #0b0c10;
+  --bg-surface: #14161c;
+  --bg-surface-hover: #1b1e27;
+  --border-subtle: #232733;
+
+  --text-primary: #e8eaf0;
+  --text-secondary: #8a90a2;
+
+  --accent-primary: #ff6b2c;
+  --accent-cyan: #22d3ee;
+  --accent-violet: #a78bfa;
+  --accent-green: #34d399;
+  --accent-pink: #f472b6;
+  --accent-yellow: #facc15;
+  --accent-red: #f87171;
+
+  --status-warning: #facc15;
+  --status-error: #f87171;
+  --status-active-glow: 0 0 0 1px var(--accent-primary), 0 0 18px rgb(255 107 44 / 0.25);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+[data-theme="light"] {
+  --bg-app: #f4f5f8;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #eef0f5;
+  --border-subtle: #d8dce6;
+
+  --text-primary: #14161c;
+  --text-secondary: #5a6275;
+
+  --accent-primary: #e85a1c;
+  --status-warning: #ca8a04;
+  --status-error: #dc2626;
+  --status-active-glow: 0 0 0 1px var(--accent-primary), 0 0 14px rgb(232 90 28 / 0.18);
+}
