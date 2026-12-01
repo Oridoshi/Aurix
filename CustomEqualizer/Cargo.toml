@@ -1,3 +1,0 @@
-[workspace]
-members = ["crates/eq-core", "app/src-tauri", "crates", "app"]
-resolver = "2"

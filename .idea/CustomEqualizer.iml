@@ -2,8 +2,10 @@
 <module type="EMPTY_MODULE" version="4">
   <component name="NewModuleRootManager">
     <content url="file://$MODULE_DIR$">
-      <sourceFolder url="file://$MODULE_DIR$/CustomEqualizer/src" isTestSource="false" />
-      <excludeFolder url="file://$MODULE_DIR$/CustomEqualizer/target" />
+      <sourceFolder url="file://$MODULE_DIR$/Aurix/app/src-tauri/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/Aurix/crates/eq-core/src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/Aurix/src" isTestSource="false" />
+      <excludeFolder url="file://$MODULE_DIR$/Aurix/target" />
     </content>
     <orderEntry type="inheritedJdk" />
     <orderEntry type="sourceFolder" forTests="false" />
