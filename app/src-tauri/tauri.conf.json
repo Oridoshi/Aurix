@@ -40,7 +40,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJENUU3M0M1REY5M0U3OUYKUldTZjU1UGZ4WE5lTFFGREZzN0J1UDdzc1k4aUZEdVltNm5IS1hUWU12TXNqdUpHc3pTYVlmU3EK",
       "endpoints": [
-        "https://github.com/Oridoshi/CustomEqualizer/releases/latest/download/latest.json"
+        "https://github.com/Oridoshi/Aurix/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

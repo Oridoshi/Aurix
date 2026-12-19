@@ -48,6 +48,6 @@ npm run tauri build
 
 ## Publier une nouvelle version (Mise à jour automatique)
 
-1. Ajoute le contenu de ta clé privée `C:\Users\tom18\.tauri\aurix.key` dans les secrets du dépôt GitHub sous le nom **`TAURI_SIGNING_PRIVATE_KEY`**.
+1. Génère une paire de clés Ed25519 (`npx tauri signer generate`) et ajoute le contenu de la clé privée dans les secrets GitHub Actions sous le nom **`TAURI_SIGNING_PRIVATE_KEY`**.
 2. Incrémente la version dans `Cargo.toml`, `app/package.json` et `app/src-tauri/tauri.conf.json`.
 3. Pousse un tag Git (`git tag v1.0.1 && git push origin v1.0.1`) : GitHub Actions compile, signe et publie automatiquement la release avec `latest.json`.
