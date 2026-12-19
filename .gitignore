@@ -27,6 +27,19 @@ rustc-ice-*.txt
 node_modules/
 app/dist/
 
-# Tauri generated schemas
+# Tauri generated schemas & signing keys (NEVER commit private keys)
 app/src-tauri/gen/
+.tauri/
+*.key
+*.key.pub
+*.sig
+
+# Env, logs & OS files
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
 

@@ -8,10 +8,26 @@ pub mod resample;
 pub mod routing;
 pub mod store;
 
-pub use engine::{Command, Engine, EngineHandle, Event};
-pub use platform::{CaptureSource, ChannelLayout, CurrentPlatform, DeviceId, DeviceInfo, Platform};
-pub use profile::{Band, BandKind, EqMode, Profile, ProfileId};
-pub use routing::{ActiveOutput, Bus, BusId, PriorityList, Source, SourceId};
+pub use engine::{
+    AudioHealth, BandPatch, CapturedAppEntry, Command, Engine, EngineHandle, Event, OutputStatus,
+};
+pub use platform::{
+    AudioAppInfo, CableStatus, CaptureSource, ChannelLayout, CurrentPlatform, DeviceId, DeviceInfo,
+    LoopbackGuard, Platform, ProcessLoopbackMode,
+};
+pub use profile::{
+    Band, BandKind, EqMode, FxEffects, GRAPHIC_10_FREQS_HZ, PRESET_FORMAT_VERSION,
+    PresetExportFile, Profile, ProfileId, builtin_presets, export_presets_json,
+    import_presets_json,
+};
+pub use resample::{AdaptiveResampler, ClockDriftController};
+pub use routing::{
+    ActiveOutput, AssignmentState, Bus, BusId, MixerChannel, PriorityList, Source, SourceId,
+};
+pub use store::{
+    AppPresetRule, CloseAction, DisconnectBehavior, LanguageSetting, RoutingState,
+    STORE_SCHEMA_VERSION, Settings, Store, ThemeSetting,
+};
 
 /// Erreurs principales du moteur audio.
 #[derive(Debug, thiserror::Error)]
