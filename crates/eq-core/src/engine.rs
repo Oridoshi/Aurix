@@ -11,7 +11,7 @@ use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, Stream, StreamConfig};
@@ -635,6 +635,9 @@ impl HotConsumer {
         let emergency_frames = (target_frames * 6).max(6144);
         if occ_frames > emergency_frames {
             self.cons.skip((occ_frames - target_frames) * ch);
+            crate::platform::audio_telemetry()
+                .emergency_skips
+                .fetch_add(1, Ordering::Relaxed);
             self.rate = 1.0;
             self.frac = 0.0;
             self.has_curr = false;
@@ -688,6 +691,7 @@ impl HotConsumer {
             read_frame += 1;
         }
 
+        let mut audible_underrun_frames = 0u64;
         for f in 0..frames {
             let base = f * in_ch;
             if self.has_curr {
@@ -708,11 +712,28 @@ impl HotConsumer {
                     self.has_curr = true;
                     read_frame += 1;
                 } else {
-                    // Manque réel (buffer vide) : fondu exponentiel doux vers 0 (zéro craquement).
+                    // Compte uniquement les vrais manques audibles (signal non silencieux) pour ne pas
+                    // générer de faux positifs sur les apps muettes/en pause.
+                    if self.curr_frame[0].abs() > 1e-4 || self.curr_frame[1].abs() > 1e-4 {
+                        audible_underrun_frames += 1;
+                    }
+                    // Manque réel (buffer vide) : fondu exponentiel doux vers 0 (zéro craquement, zéro dénormalisé).
                     self.curr_frame[0] *= 0.92;
                     self.curr_frame[1] *= 0.92;
+                    if self.curr_frame[0].abs() < 1e-12 {
+                        self.curr_frame[0] = 0.0;
+                    }
+                    if self.curr_frame[1].abs() < 1e-12 {
+                        self.curr_frame[1] = 0.0;
+                    }
                 }
             }
+        }
+
+        if audible_underrun_frames > 0 {
+            crate::platform::audio_telemetry()
+                .underrun_frames
+                .fetch_add(audible_underrun_frames, Ordering::Relaxed);
         }
 
         if read_frame > 0 {
@@ -1246,7 +1267,25 @@ impl EngineState {
             outputs: output_controls,
         });
         self.v2_active = true;
-        info!("Pipeline audio V2 (isolation par processus) actif");
+        // Remet les compteurs à zéro pour la nouvelle session pipeline et logue un résumé compact.
+        let _ = crate::platform::audio_telemetry().take_snapshot();
+        let strips_summary: Vec<String> = self
+            .mixer_channels
+            .iter()
+            .map(|ch| {
+                let prof = self.strip_profiles.get(&ch.id);
+                let pname = prof.map(|p| p.name.as_str()).unwrap_or("?");
+                let lim = prof.map(|p| p.limiter_enabled).unwrap_or(false);
+                let preamp = prof.map(|p| p.preamp_db).unwrap_or(0.0);
+                format!("{}:{}(pre={:+.1}dB,lim={})", ch.label, pname, preamp, lim)
+            })
+            .collect();
+        info!(
+            strips = %strips_summary.join(" | "),
+            loopbacks = self.pipeline.as_ref().map(|p| p.loopback_entries.len()).unwrap_or(0),
+            auto_headroom = self.settings.auto_headroom,
+            "Pipeline audio V2 (isolation par processus) actif"
+        );
         true
     }
 
@@ -1877,7 +1916,8 @@ fn run_engine_loop(
     }
 
     let session_poll = crossbeam_channel::tick(Duration::from_secs(1));
-    let vol_poll = crossbeam_channel::tick(Duration::from_millis(80));
+    let vol_poll = crossbeam_channel::tick(Duration::from_millis(150));
+    let diag_poll = crossbeam_channel::tick(Duration::from_secs(30));
     let mut shutdown_ack: Option<Sender<()>> = None;
 
     loop {
@@ -1902,6 +1942,25 @@ fn run_engine_loop(
                     state.hot_sync_v2_sessions();
                 }
                 state.sync_auto_preset();
+            }
+            recv(diag_poll) -> _ => {
+                let snap = crate::platform::audio_telemetry().take_snapshot();
+                if snap.has_anomaly() {
+                    warn!(
+                        callbacks = snap.callbacks,
+                        underrun_frames = snap.underrun_frames,
+                        emergency_skips = snap.emergency_skips,
+                        ringbuf_overflows = snap.ringbuf_overflows,
+                        wasapi_discontinuities = snap.wasapi_discontinuities,
+                        slow_callbacks = snap.slow_callbacks,
+                        max_cb_us = snap.max_callback_us,
+                        callback_gaps = snap.callback_gaps,
+                        max_gap_ms = snap.max_gap_ms,
+                        clip_samples = snap.clip_samples,
+                        stream_errors = snap.stream_errors,
+                        "Diagnostic audio (30s) : anomalies détectées"
+                    );
+                }
             }
             recv(cmd_rx) -> msg => {
                 let Ok(cmd) = msg else { break; };
@@ -3026,6 +3085,7 @@ where
     let target_frames = ((config.sample_rate.0 as usize) / 16).max(512);
     let err_flag = Arc::clone(&stream_failed);
     let mut thread_boosted = false;
+    let mut last_cb_end: Option<Instant> = None;
     // État temps réel du Ducking automatique (zéro allocation, zéro verrou).
     let mut duck_gain: f32 = 1.0;
     let mut duck_hold_frames: usize = 0;
@@ -3036,6 +3096,11 @@ where
         .build_output_stream(
             config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                let cb_start = Instant::now();
+                if let Some(prev) = last_cb_end {
+                    let gap_ms = cb_start.saturating_duration_since(prev).as_millis().min(u32::MAX as u128) as u32;
+                    crate::platform::audio_telemetry().record_callback_gap_ms(gap_ms);
+                }
                 if !thread_boosted {
                     thread_boosted = true;
                     crate::platform::boost_current_audio_thread();
@@ -3238,18 +3303,38 @@ where
                         }
                     }
 
+                    let mut clipped = 0u64;
                     for (dst, &src) in data[offset..offset + out_samples]
                         .iter_mut()
                         .zip(&mix_buf[..out_samples])
                     {
-                        *dst = T::from_sample(src * master_vol);
+                        let out_s = src * master_vol;
+                        if out_s.abs() > 1.0 {
+                            clipped += 1;
+                        }
+                        *dst = T::from_sample(out_s);
+                    }
+                    if clipped > 0 {
+                        crate::platform::audio_telemetry()
+                            .clip_samples
+                            .fetch_add(clipped, Ordering::Relaxed);
                     }
 
                     offset += out_samples;
                 }
+                let cb_end = Instant::now();
+                let cb_us = cb_end
+                    .saturating_duration_since(cb_start)
+                    .as_micros()
+                    .min(u32::MAX as u128) as u32;
+                crate::platform::audio_telemetry().record_callback_us(cb_us);
+                last_cb_end = Some(cb_end);
             },
             move |_err| {
                 err_flag.store(true, Ordering::Relaxed);
+                crate::platform::audio_telemetry()
+                    .stream_errors
+                    .fetch_add(1, Ordering::Relaxed);
             },
             None,
         )

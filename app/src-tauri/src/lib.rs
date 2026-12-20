@@ -8,9 +8,10 @@ mod shortcuts;
 mod state;
 mod tray;
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
 use std::thread;
 
@@ -23,18 +24,125 @@ use crate::shortcuts::apply_shortcuts;
 use crate::state::AppState;
 use crate::tray::{open_or_create_main_window, refresh_tray_menu, setup_tray};
 
+/// Taille maximale de `aurix.log` avant rotation vers `aurix.log.prev` (512 Ko => <= 1 Mo sur disque).
+const MAX_LOG_BYTES: u64 = 512 * 1024;
+
+/// Écrivain de log ultra-léger avec rotation automatique (zéro dépendance, zéro tampon RAM).
+struct RotatingLogInner {
+    path: PathBuf,
+    prev_path: PathBuf,
+    file: Option<File>,
+    size: u64,
+}
+
+impl RotatingLogInner {
+    fn open(path: PathBuf) -> Self {
+        let prev_path = path.with_extension("log.prev");
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        // Rotation dès le démarrage si l'ancien fichier dépasse déjà le plafond.
+        let existing_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if existing_len >= MAX_LOG_BYTES {
+            let _ = fs::remove_file(&prev_path);
+            let _ = fs::rename(&path, &prev_path);
+        }
+        let file = OpenOptions::new().create(true).append(true).open(&path).ok();
+        let size = file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        Self {
+            path,
+            prev_path,
+            file,
+            size,
+        }
+    }
+
+    fn rotate(&mut self) {
+        self.file = None;
+        let _ = fs::remove_file(&self.prev_path);
+        let _ = fs::rename(&self.path, &self.prev_path);
+        self.file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .ok();
+        self.size = 0;
+    }
+
+    fn write_bytes(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.size.saturating_add(buf.len() as u64) >= MAX_LOG_BYTES {
+            self.rotate();
+        }
+        if let Some(file) = &mut self.file {
+            let n = file.write(buf)?;
+            self.size = self.size.saturating_add(n as u64);
+            Ok(n)
+        } else {
+            Ok(buf.len())
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RotatingLogWriter {
+    inner: Arc<Mutex<RotatingLogInner>>,
+}
+
+impl RotatingLogWriter {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(RotatingLogInner::open(path))),
+        }
+    }
+}
+
+struct RotatingLogGuard {
+    inner: Arc<Mutex<RotatingLogInner>>,
+}
+
+impl Write for RotatingLogGuard {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.write_bytes(buf)
+        } else {
+            Ok(buf.len())
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(file) = &mut guard.file {
+                let _ = file.flush();
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RotatingLogWriter {
+    type Writer = RotatingLogGuard;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RotatingLogGuard {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
 fn init_logging(log_path: &PathBuf) {
-    if let Some(parent) = log_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(file) = OpenOptions::new().create(true).append(true).open(log_path) {
-        let _ = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(file)
-            .try_init();
-    } else {
-        let _ = tracing_subscriber::fmt().try_init();
-    }
+    let writer = RotatingLogWriter::new(log_path.clone());
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_target(false)
+        .with_writer(writer)
+        .try_init();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

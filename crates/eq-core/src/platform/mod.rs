@@ -2,6 +2,7 @@
 //! Aucun appel `windows::...` ne doit exister en dehors de `platform/windows.rs`.
 
 use std::any::Any;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
@@ -172,9 +173,127 @@ pub trait Platform: Send + Sync {
 }
 
 /// Élève le thread audio courant en classe temps réel OS (Windows MMCSS `"Pro Audio"` +
-/// `THREAD_PRIORITY_TIME_CRITICAL`) pour éliminer les grésillements lors de pics CPU.
+/// `THREAD_PRIORITY_TIME_CRITICAL`) ET active les drapeaux matériels SSE **FTZ + DAZ**
+/// (`MXCSR |= 0x8040`) sur x86/x86_64 pour éliminer les pièges microcode sur flottants
+/// dénormalisés (100× plus rapide dans les filtres biquad silencieux -> zéro crépitement).
 /// À appeler une seule fois par thread audio.
 pub fn boost_current_audio_thread() {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    unsafe {
+        // Bit 15 = FTZ (Flush-To-Zero), Bit 6 = DAZ (Denormals-Are-Zero).
+        let mut mxcsr: u32 = 0;
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack, preserves_flags));
+        mxcsr |= 0x8040;
+        std::arch::asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack, preserves_flags));
+    }
     #[cfg(windows)]
     windows::boost_current_audio_thread();
+}
+
+/// Instantané des compteurs de diagnostic audio (lu et remis à zéro toutes les 30 s hors audio).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioTelemetrySnapshot {
+    pub callbacks: u64,
+    pub underrun_frames: u64,
+    pub emergency_skips: u64,
+    pub ringbuf_overflows: u64,
+    pub wasapi_discontinuities: u64,
+    pub slow_callbacks: u64,
+    pub max_callback_us: u32,
+    pub callback_gaps: u64,
+    pub max_gap_ms: u32,
+    pub clip_samples: u64,
+    pub stream_errors: u64,
+}
+
+impl AudioTelemetrySnapshot {
+    /// Retourne `true` si au moins une anomalie audio s'est produite sur la fenêtre.
+    pub fn has_anomaly(&self) -> bool {
+        self.underrun_frames > 0
+            || self.emergency_skips > 0
+            || self.ringbuf_overflows > 0
+            || self.wasapi_discontinuities > 0
+            || self.slow_callbacks > 0
+            || self.callback_gaps > 0
+            || self.clip_samples > 0
+            || self.stream_errors > 0
+    }
+}
+
+/// Compteurs atomiques sans verrou partagés entre les threads audio (WASAPI + cpal) et `aurix-engine`.
+/// Coût temps réel : ~1 instruction atomique (`Relaxed`), zéro allocation, zéro mutex, zéro I/O.
+pub struct AudioTelemetry {
+    pub callbacks: AtomicU64,
+    pub underrun_frames: AtomicU64,
+    pub emergency_skips: AtomicU64,
+    pub ringbuf_overflows: AtomicU64,
+    pub wasapi_discontinuities: AtomicU64,
+    pub slow_callbacks: AtomicU64,
+    pub max_callback_us: AtomicU32,
+    pub callback_gaps: AtomicU64,
+    pub max_gap_ms: AtomicU32,
+    pub clip_samples: AtomicU64,
+    pub stream_errors: AtomicU64,
+}
+
+impl AudioTelemetry {
+    const fn new() -> Self {
+        Self {
+            callbacks: AtomicU64::new(0),
+            underrun_frames: AtomicU64::new(0),
+            emergency_skips: AtomicU64::new(0),
+            ringbuf_overflows: AtomicU64::new(0),
+            wasapi_discontinuities: AtomicU64::new(0),
+            slow_callbacks: AtomicU64::new(0),
+            max_callback_us: AtomicU32::new(0),
+            callback_gaps: AtomicU64::new(0),
+            max_gap_ms: AtomicU32::new(0),
+            clip_samples: AtomicU64::new(0),
+            stream_errors: AtomicU64::new(0),
+        }
+    }
+
+    /// Met à jour un maximum atomique (`fetch_max`) en mode `Relaxed`.
+    #[inline]
+    pub fn record_callback_us(&self, us: u32) {
+        self.callbacks.fetch_add(1, Ordering::Relaxed);
+        self.max_callback_us.fetch_max(us, Ordering::Relaxed);
+        if us >= 5_000 {
+            self.slow_callbacks.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Enregistre l'intervalle entre deux callbacks audio consécutifs (détecte les gels OS/DPC).
+    #[inline]
+    pub fn record_callback_gap_ms(&self, ms: u32) {
+        self.max_gap_ms.fetch_max(ms, Ordering::Relaxed);
+        if ms >= 30 {
+            self.callback_gaps.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Lit et remet à zéro tous les compteurs pour la période écoulée.
+    pub fn take_snapshot(&self) -> AudioTelemetrySnapshot {
+        AudioTelemetrySnapshot {
+            callbacks: self.callbacks.swap(0, Ordering::Relaxed),
+            underrun_frames: self.underrun_frames.swap(0, Ordering::Relaxed),
+            emergency_skips: self.emergency_skips.swap(0, Ordering::Relaxed),
+            ringbuf_overflows: self.ringbuf_overflows.swap(0, Ordering::Relaxed),
+            wasapi_discontinuities: self.wasapi_discontinuities.swap(0, Ordering::Relaxed),
+            slow_callbacks: self.slow_callbacks.swap(0, Ordering::Relaxed),
+            max_callback_us: self.max_callback_us.swap(0, Ordering::Relaxed),
+            callback_gaps: self.callback_gaps.swap(0, Ordering::Relaxed),
+            max_gap_ms: self.max_gap_ms.swap(0, Ordering::Relaxed),
+            clip_samples: self.clip_samples.swap(0, Ordering::Relaxed),
+            stream_errors: self.stream_errors.swap(0, Ordering::Relaxed),
+        }
+    }
+}
+
+static AUDIO_TELEMETRY: AudioTelemetry = AudioTelemetry::new();
+
+/// Accès global sans verrou aux compteurs de diagnostic audio.
+#[inline]
+pub fn audio_telemetry() -> &'static AudioTelemetry {
+    &AUDIO_TELEMETRY
 }

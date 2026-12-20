@@ -22,7 +22,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     AUDCLNT_STREAMFLAGS_LOOPBACK, AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
     AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
     ActivateAudioInterfaceAsync, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED,
@@ -1059,11 +1060,21 @@ fn run_process_loopback_thread(
             }
 
             let sample_count = (num_frames as usize) * 2;
+            if (flags & (AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32)) != 0 {
+                super::audio_telemetry()
+                    .wasapi_discontinuities
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             if (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0 || data_ptr.is_null() {
                 let mut rem = sample_count;
                 while rem > 0 {
                     let n = rem.min(silence.len());
-                    let _ = prod.push_slice(&silence[..n]);
+                    let pushed = prod.push_slice(&silence[..n]);
+                    if pushed < n {
+                        super::audio_telemetry()
+                            .ringbuf_overflows
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
                     rem -= n;
                 }
             } else {
@@ -1071,7 +1082,12 @@ fn run_process_loopback_thread(
                 let samples = unsafe {
                     std::slice::from_raw_parts(data_ptr as *const f32, sample_count)
                 };
-                let _ = prod.push_slice(samples);
+                let pushed = prod.push_slice(samples);
+                if pushed < sample_count {
+                    super::audio_telemetry()
+                        .ringbuf_overflows
+                        .fetch_add(1, Ordering::Relaxed);
+                }
             }
 
             let _ = unsafe { capture_client.ReleaseBuffer(num_frames) };
