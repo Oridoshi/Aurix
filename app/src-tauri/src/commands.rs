@@ -511,6 +511,16 @@ pub fn open_main_window(app: AppHandle) {
     crate::tray::open_or_create_main_window(&app);
 }
 
+/// Prépare Aurix à se fermer proprement juste avant l'installation d'une mise à jour auto
+/// (autorise la sortie malgré `CloseAction::Tray` et restaure le périphérique Windows par défaut).
+#[tauri::command]
+pub fn prepare_for_update(state: State<'_, AppState>) {
+    state
+        .quitting
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    state.engine.shutdown_sync();
+}
+
 /// Exporte toute la configuration Aurix (settings, profiles, assignments, routing) en un seul JSON.
 #[tauri::command]
 pub async fn export_full_backup_dialog(

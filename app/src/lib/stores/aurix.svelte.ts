@@ -21,6 +21,7 @@ import {
   listProfiles,
   openConfigDir,
   playLrTest,
+  prepareForUpdate,
   previewProfile,
   reorderProfiles,
   saveAssignment,
@@ -1497,7 +1498,7 @@ class AurixStore {
     try {
       let downloaded = 0;
       let total = 0;
-      await this.pendingUpdate.downloadAndInstall((event) => {
+      await this.pendingUpdate.download((event) => {
         if (event.event === "Started") {
           total = event.data.contentLength ?? 0;
         } else if (event.event === "Progress") {
@@ -1509,6 +1510,8 @@ class AurixStore {
           this.updateProgress = 100;
         }
       });
+      await prepareForUpdate();
+      await this.pendingUpdate.install();
       await relaunch();
     } catch (e) {
       this.updateStatus = "error";

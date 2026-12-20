@@ -126,13 +126,14 @@
         <button
           type="button"
           class="update-pill"
-          title="Nouvelle version disponible : cliquer pour installer"
+          title="Nouvelle version disponible : clique pour fermer, mettre à jour et relancer Aurix automatiquement"
           onclick={() => aurix.installAvailableUpdate()}
         >
+          <span class="update-dot"></span>
           {#if aurix.updateStatus === "downloading"}
-            Téléchargement {aurix.updateProgress}%…
+            Mise à jour {aurix.updateProgress}%…
           {:else}
-            ↑ Mise à jour v{aurix.updateAvailable.version}
+            Mettre à jour l'app (v{aurix.updateAvailable.version})
           {/if}
         </button>
       {/if}
@@ -460,16 +461,32 @@
   }
 
   .update-pill {
-    padding: 4px 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
     border-radius: 999px;
-    border: 1px solid color-mix(in srgb, var(--accent-global) 55%, transparent);
-    background: color-mix(in srgb, var(--accent-global) 18%, transparent);
-    color: var(--accent-global);
-    font-size: 11px;
+    border: 1px solid rgba(251, 191, 36, 0.65);
+    background: rgba(245, 158, 11, 0.2);
+    color: #fbbf24;
+    font-size: 11.5px;
     font-weight: 700;
+    box-shadow: 0 0 12px rgba(245, 158, 11, 0.22);
+    transition: background 140ms ease, color 140ms ease, transform 120ms ease;
   }
   .update-pill:hover {
-    background: var(--accent-global);
-    color: #ffffff;
+    background: #f59e0b;
+    color: #11141d;
+    transform: translateY(-1px);
+  }
+  .update-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #fbbf24;
+    flex-shrink: 0;
+  }
+  .update-pill:hover .update-dot {
+    background: #11141d;
   }
 </style>

@@ -207,6 +207,7 @@ pub fn run() {
             commands::set_spectrum_active,
             commands::play_lr_test,
             commands::open_main_window,
+            commands::prepare_for_update,
             commands::export_full_backup_dialog,
             commands::import_full_backup_dialog,
             commands::open_config_dir,

@@ -217,6 +217,7 @@ export const setBypass = (enabled: boolean) => invoke<void>("set_bypass", { enab
 export const getAudioHealth = () => invoke<AudioHealth>("get_audio_health");
 export const playLrTest = (stripId: string) => invoke<void>("play_lr_test", { stripId });
 export const openMainWindow = () => invoke<void>("open_main_window");
+export const prepareForUpdate = () => invoke<void>("prepare_for_update");
 export const exportFullBackupDialog = () => invoke<string | null>("export_full_backup_dialog");
 export const importFullBackupDialog = () => invoke<number | null>("import_full_backup_dialog");
 
