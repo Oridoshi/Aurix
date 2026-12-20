@@ -631,7 +631,8 @@ impl HotConsumer {
     fn update_drift_rate(&mut self, target_frames: usize, in_ch: usize) {
         let ch = in_ch.max(1);
         let occ_frames = self.cons.occupied_len() / ch;
-        let emergency_frames = (target_frames * 4).max(4096);
+        // Seuil d'urgence large (~375 ms, dans un tampon de 500 ms) : réservé aux réveils de veille.
+        let emergency_frames = (target_frames * 6).max(6144);
         if occ_frames > emergency_frames {
             self.cons.skip((occ_frames - target_frames) * ch);
             self.rate = 1.0;
@@ -639,77 +640,52 @@ impl HotConsumer {
             self.has_curr = false;
             return;
         }
-        // Zone morte ±12 ms autour de la cible : lecture bit-exacte (rate = 1.0).
-        let deadband = (target_frames / 5).max(320) as isize;
+        // Zone morte ±15 ms autour de la cible : laisse la vitesse converger doucement vers 1.0.
+        let deadband = (target_frames / 4).max(480) as isize;
         let err = (occ_frames as isize) - (target_frames as isize);
         if err.abs() <= deadband {
-            self.rate += (1.0 - self.rate) * 0.08;
-            if (self.rate - 1.0).abs() < 1e-5 && self.frac < 1e-3 {
+            self.rate += (1.0 - self.rate) * 0.06;
+            if (self.rate - 1.0).abs() < 1e-6 {
                 self.rate = 1.0;
-                self.frac = 0.0;
             }
         } else {
             let excess = if err > 0 { err - deadband } else { err + deadband };
-            let target_rate = (1.0 + (excess as f64) * 0.000_000_6).clamp(0.9985, 1.0015);
-            self.rate += (target_rate - self.rate) * 0.10;
+            let target_rate = (1.0 + (excess as f64) * 0.000_000_5).clamp(0.9985, 1.0015);
+            self.rate += (target_rate - self.rate) * 0.08;
         }
     }
 
-    /// Lit `frames` frames en UNE SEULE opération `pop_slice` par bloc (256× moins de contention
-    /// atomique sur les lignes de cache -> zéro crépitement même lors d'un lancement de jeu à 100 % CPU).
+    /// Lit `frames` frames directement depuis les slices du ringbuffer (`as_slices` + 1 seul `skip`
+    /// à la fin) : zéro copie intermédiaire, zéro perte d'échantillon par arrondi flottant,
+    /// zéro clic de transition entre `rate == 1.0` et `rate != 1.0`, 256× moins d'accès atomiques.
     #[inline]
     fn mix_resampled_into(&mut self, dst: &mut [f32], frames: usize, in_ch: usize) {
         let ch = in_ch.clamp(1, 2);
-        let mut tmp = [0.0_f32; (256 + 4) * 2];
+        let (s1, s2) = self.cons.as_slices();
+        let total_samples = s1.len() + s2.len();
+        let avail_frames = total_samples / ch;
+        let mut read_frame = 0usize;
 
-        // Voie rapide bit-exacte (99 % du temps) : 1 seul `pop_slice` pour tout le bloc.
-        if (self.rate - 1.0).abs() < 1e-6 && self.frac < 1e-6 && frames <= 256 {
-            let need_samples = frames * ch;
-            let popped = self.cons.pop_slice(&mut tmp[..need_samples]);
-            let popped_frames = popped / ch;
-            if popped_frames > 0 {
-                for f in 0..popped_frames {
-                    let s_base = f * ch;
-                    let d_base = f * in_ch;
-                    dst[d_base] += tmp[s_base];
-                    if in_ch > 1 {
-                        dst[d_base + 1] += if ch > 1 { tmp[s_base + 1] } else { tmp[s_base] };
-                    }
+        // Lit la frame `idx` directement dans la paire de slices `(s1, s2)` du ringbuffer.
+        let read_at = |idx: usize| -> [f32; 2] {
+            let sample_idx = idx * ch;
+            let sample_at = |si: usize| -> f32 {
+                if si < s1.len() {
+                    s1[si]
+                } else {
+                    s2[si - s1.len()]
                 }
-                let last_s = (popped_frames - 1) * ch;
-                self.curr_frame[0] = tmp[last_s];
-                self.curr_frame[1] = if ch > 1 { tmp[last_s + 1] } else { tmp[last_s] };
-                self.prev_frame = self.curr_frame;
-                self.has_curr = true;
-            }
-            for f in popped_frames..frames {
-                self.curr_frame[0] *= 0.92;
-                self.curr_frame[1] *= 0.92;
-                let d_base = f * in_ch;
-                dst[d_base] += self.curr_frame[0];
-                if in_ch > 1 {
-                    dst[d_base + 1] += self.curr_frame[1];
-                }
-            }
-            return;
-        }
+            };
+            let l = sample_at(sample_idx);
+            let r = if ch > 1 { sample_at(sample_idx + 1) } else { l };
+            [l, r]
+        };
 
-        // Voie rééchantillonnage linéaire continu : 1 seul `pop_slice` pour tout le bloc.
-        let end_frac = self.frac + (frames as f64) * self.rate;
-        let frames_to_pop = (end_frac.floor() as usize).min(256 + 3);
-        let init_pop = usize::from(!self.has_curr);
-        let total_pop = (frames_to_pop + init_pop).min(256 + 4);
-        let popped = self.cons.pop_slice(&mut tmp[..total_pop * ch]);
-        let avail_frames = popped / ch;
-        let mut cursor = 0usize;
-
-        if !self.has_curr && cursor < avail_frames {
-            let b = cursor * ch;
-            self.curr_frame[0] = tmp[b];
-            self.curr_frame[1] = if ch > 1 { tmp[b + 1] } else { tmp[b] };
+        if !self.has_curr && read_frame < avail_frames {
+            self.curr_frame = read_at(read_frame);
             self.prev_frame = self.curr_frame;
             self.has_curr = true;
-            cursor += 1;
+            read_frame += 1;
         }
 
         for f in 0..frames {
@@ -727,18 +703,20 @@ impl HotConsumer {
             while self.frac >= 1.0 {
                 self.frac -= 1.0;
                 self.prev_frame = self.curr_frame;
-                if cursor < avail_frames {
-                    let b = cursor * ch;
-                    self.curr_frame[0] = tmp[b];
-                    self.curr_frame[1] = if ch > 1 { tmp[b + 1] } else { tmp[b] };
+                if read_frame < avail_frames {
+                    self.curr_frame = read_at(read_frame);
                     self.has_curr = true;
-                    cursor += 1;
+                    read_frame += 1;
                 } else {
                     // Manque réel (buffer vide) : fondu exponentiel doux vers 0 (zéro craquement).
                     self.curr_frame[0] *= 0.92;
                     self.curr_frame[1] *= 0.92;
                 }
             }
+        }
+
+        if read_frame > 0 {
+            self.cons.skip(read_frame * ch);
         }
     }
 }
@@ -3193,6 +3171,7 @@ where
                         let effective_vol = if is_duck_source { vol } else { vol * duck_gain };
 
                         let mut slot_peak = 0.0_f32;
+                        let mut slot_sum_sq = 0.0_f32;
                         for (m, &s) in mix_buf[..out_samples]
                             .iter_mut()
                             .zip(&slot_buf[..out_samples])
@@ -3202,6 +3181,7 @@ where
                             if a > slot_peak {
                                 slot_peak = a;
                             }
+                            slot_sum_sq += v * v;
                             *m += v;
                         }
 
@@ -3215,9 +3195,12 @@ where
                             }
                         }
 
+                        // Publie le niveau RMS perçu (pondéré par le volume maître Windows) pour un
+                        // vumètre vivant et naturel qui ne reste pas collé à 100 % sur la musique masterisée.
+                        let slot_rms = (slot_sum_sq / (out_samples.max(1) as f32)).sqrt() * master_vol;
                         let prev = f32::from_bits(slot.peak_bits.load(Ordering::Relaxed));
-                        if slot_peak > prev {
-                            slot.peak_bits.store(slot_peak.to_bits(), Ordering::Relaxed);
+                        if slot_rms > prev {
+                            slot.peak_bits.store(slot_rms.to_bits(), Ordering::Relaxed);
                         }
                     }
 
@@ -3513,5 +3496,57 @@ mod tests {
         handle.shutdown_sync();
         assert_eq!(*plat.default_id.lock().unwrap(), "headset");
         engine.stop();
+    }
+
+    #[test]
+    fn hot_consumer_resampler_is_click_free_across_rate_transitions() {
+        let sr = 48_000.0_f32;
+        let freq = 440.0_f32;
+        let max_natural_step = TAU * freq / sr; // ~0.0576
+
+        let (mut prod, cons) = HeapRb::<f32>::new(48_000 * 2).split();
+        let mut src_idx = 0usize;
+        let mut push_frames = |count: usize| {
+            let mut buf = Vec::with_capacity(count * 2);
+            for _ in 0..count {
+                let s = (TAU * freq * (src_idx as f32) / sr).sin();
+                buf.push(s);
+                buf.push(s);
+                src_idx += 1;
+            }
+            let _ = prod.push_slice(&buf);
+        };
+
+        push_frames(4000);
+        let mut hc = HotConsumer::new(cons, Arc::new(AtomicBool::new(false)));
+
+        let mut prev_out: Option<f32> = None;
+        let mut max_jump = 0.0_f32;
+        let rates = [1.0_f64, 1.0012, 1.0005, 1.0, 0.9988, 0.9995, 1.0];
+
+        for &r in &rates {
+            hc.rate = r;
+            for _ in 0..20 {
+                push_frames(256);
+                let mut out = [0.0_f32; 256 * 2];
+                hc.mix_resampled_into(&mut out, 256, 2);
+                for f in 0..256 {
+                    let y = out[f * 2];
+                    if let Some(p) = prev_out {
+                        let jump = (y - p).abs();
+                        if jump > max_jump {
+                            max_jump = jump;
+                        }
+                    }
+                    prev_out = Some(y);
+                }
+            }
+        }
+
+        // Aucun saut ne doit dépasser significativement la pente naturelle de la sinusoïde 440 Hz.
+        assert!(
+            max_jump < max_natural_step * 1.15,
+            "clic/saut détecté dans HotConsumer : max_jump={max_jump:.5}, naturel={max_natural_step:.5}"
+        );
     }
 }

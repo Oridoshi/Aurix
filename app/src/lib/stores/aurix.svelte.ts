@@ -904,7 +904,7 @@ class AurixStore {
           name: live?.name ?? p.name,
           color: style.color,
           icon: style.icon,
-          iconUrl: live?.icon_data_url ?? null,
+          iconUrl: live?.icon_data_url ?? p.icon_data_url ?? null,
           volume: live ? Math.round(live.volume * 100) : 100,
           stripId: matchStrip?.id ?? "strip-main",
         });
@@ -974,6 +974,7 @@ class AurixStore {
           exe: a.exe,
           name: a.name,
           device_id: strip?.deviceId ?? this.strips[0]?.deviceId ?? "",
+          icon_data_url: a.iconUrl ?? null,
         };
       }),
     };
@@ -1444,10 +1445,15 @@ class AurixStore {
       this.detectedApps = await listAudioApps();
       // Met à jour les icônes réelles des apps déjà épinglées.
       const byExe = new Map(this.detectedApps.map((a) => [a.exe.toLowerCase(), a]));
+      let iconUpdated = false;
       for (const app of this.apps) {
         const live = byExe.get(app.exe.toLowerCase());
-        if (live?.icon_data_url) app.iconUrl = live.icon_data_url;
+        if (live?.icon_data_url && app.iconUrl !== live.icon_data_url) {
+          app.iconUrl = live.icon_data_url;
+          iconUpdated = true;
+        }
       }
+      if (iconUpdated) void this.persistSettings();
     } catch {
       this.detectedApps = [];
     }
@@ -1669,12 +1675,15 @@ class AurixStore {
       this.audioHealth = h;
       // Synchronise les vraies icônes (ex. Spotify lancé après Aurix) sur les apps épinglées du Mixeur.
       const byExe = new Map(h.captured_apps.map((a) => [a.exe.toLowerCase(), a.icon_data_url]));
+      let iconUpdated = false;
       for (const app of this.apps) {
         const url = byExe.get(app.exe.toLowerCase());
-        if (url && !app.iconUrl) {
+        if (url && app.iconUrl !== url) {
           app.iconUrl = url;
+          iconUpdated = true;
         }
       }
+      if (iconUpdated) void this.persistSettings();
     } catch {
       // ignore
     }

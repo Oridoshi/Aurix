@@ -405,8 +405,23 @@ impl Platform for WindowsPlatform {
 
     fn app_icon_data_url(&self, exe: &str) -> Option<String> {
         let key = exe.to_ascii_lowercase();
-        let cache = icon_cache().lock().ok()?;
-        cache.get(&key).cloned().flatten()
+        if let Ok(cache) = icon_cache().lock() {
+            if let Some(cached) = cache.get(&key) {
+                return cached.clone();
+            }
+        }
+        // Si l'app est ouverte mais en pause (sans session audio active), cherche son PID en cours.
+        let procs = snapshot_process_info();
+        for (pid, (_, proc_exe)) in procs {
+            if proc_exe == key {
+                if let Some((exe_l, _, full_path)) = process_exe_from_pid(pid) {
+                    if let Some(url) = extract_exe_icon_data_url(&full_path, &exe_l) {
+                        return Some(url);
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn list_running_exes(&self) -> Vec<String> {

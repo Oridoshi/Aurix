@@ -16,10 +16,10 @@
   function vuPercent(stripId: string, deviceId: string, muted: boolean): number {
     if (muted) return 0;
     const raw = aurix.liveLevels[stripId] ?? aurix.liveLevels[deviceId] ?? 0;
-    if (raw <= 0.0015) return 0;
-    // Échelle logarithmique en dBFS (-54 dB -> 0 %, 0 dB -> 100 %) comme un vrai vumètre audio.
+    if (raw <= 0.002) return 0;
+    // Échelle RMS musicale (-42 dB -> 0 %, -2 dB -> 100 %) : suit naturellement le rythme sans coller au plafond.
     const db = 20 * Math.log10(Math.min(1, raw));
-    return Math.max(0, Math.min(100, Math.round(((db + 54) / 54) * 100)));
+    return Math.max(0, Math.min(100, Math.round(((db + 42) / 40) * 100)));
   }
 </script>
 

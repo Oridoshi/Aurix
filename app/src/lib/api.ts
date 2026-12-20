@@ -131,6 +131,7 @@ export interface PinnedAppSetting {
   exe: string;
   name: string;
   device_id: string;
+  icon_data_url?: string | null;
 }
 
 export interface AppPresetRule {

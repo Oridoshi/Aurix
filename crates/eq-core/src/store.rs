@@ -75,6 +75,9 @@ pub struct PinnedApp {
     pub exe: String,
     pub name: String,
     pub device_id: DeviceId,
+    /// Icône réelle mise en cache (data URL) pour l'afficher même quand l'app est en pause ou fermée.
+    #[serde(default)]
+    pub icon_data_url: Option<String>,
 }
 
 /// Tous les réglages typés de l'application (`settings.json`, Section 15.4).
